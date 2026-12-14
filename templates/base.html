@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}NoteGenius{% endblock %}</title><link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"></head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('dashboard') if session.get('user_id') else url_for('login') }}"><span class="brand-mark">N</span><span>NoteGenius<small>SMART STUDY SPACE</small></span></a>
+    {% if session.get('user_id') %}
+    <div class="nav-label">WORKSPACE</div>
+    <a class="nav-link {% if request.endpoint=='dashboard' %}active{% endif %}" href="{{ url_for('dashboard') }}">▦ &nbsp; Dashboard</a>
+    <div class="sidebar-note"><span class="dot"></span> Offline processing enabled</div>
+    <div class="sidebar-bottom"><div class="avatar">{{ session.get('user_name','S')[0]|upper }}</div><div class="user-mini"><b>{{ session.get('user_name') }}</b><small>Student account</small></div><a class="logout" href="{{ url_for('logout') }}">↗</a></div>
+    {% endif %}
+  </aside>
+  <main class="main-area">
+    {% if session.get('user_id') %}<header class="topbar"><span>My learning workspace</span><span class="top-user">Welcome, {{ session.get('user_name') }}</span></header>{% endif %}
+    <section class="page-content">
+      {% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}{% for category,message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}{% endif %}{% endwith %}
+      {% block content %}{% endblock %}
+    </section>
+    <footer>NoteGenius <span>·</span> Your personal study workspace</footer>
+  </main>
+</div></body></html>

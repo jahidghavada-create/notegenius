@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block title %}Sign in · NoteGenius{% endblock %}{% block content %}
+<div class="auth-wrap"><div class="auth-art"><div class="art-orb"></div><div class="art-copy"><span class="eyebrow light">STUDY SMARTER</span><h1>Your notes.<br>Made meaningful.</h1><p>Turn your study material into organized notes, practice questions and exam papers.</p><div class="art-pills"><span>✦ Smart notes</span><span>▤ Practice papers</span></div></div></div>
+<div class="auth-card"><div class="mobile-brand">✦ NoteGenius</div><span class="eyebrow">WELCOME BACK</span><h2>Sign in to your account</h2><p class="muted">Continue your learning journey.</p>
+<form method="post" class="form-stack"><label>Email address<input type="email" name="email" placeholder="you@example.com" required></label><label>Password<input type="password" name="password" placeholder="Enter your password" required></label><button class="btn primary full">Sign in <span>→</span></button></form>
+<p class="auth-switch">New to NoteGenius? <a href="{{ url_for('register') }}">Create an account</a></p></div></div>{% endblock %}
