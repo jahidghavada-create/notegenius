@@ -30,6 +30,11 @@ app.secret_key = os.environ.get("SECRET_KEY", "replace-this-secret-before-deploy
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 app.config["UPLOAD_FOLDER"] = UPLOAD_DIR
 
+# TiDB Cloud Starter requires TLS. Use the Linux system CA bundle when available.
+# DB_SSL_CA can optionally override this with a certificate-file path.
+_SYSTEM_CA = "/etc/ssl/certs/ca-certificates.crt"
+_DB_CA = os.environ.get("DB_SSL_CA") or (_SYSTEM_CA if os.path.exists(_SYSTEM_CA) else None)
+
 DB_CONFIG = {
     "host": os.environ.get("DB_HOST", "localhost"),
     "port": int(os.environ.get("DB_PORT", "3306")),
@@ -37,7 +42,16 @@ DB_CONFIG = {
     "password": os.environ.get("DB_PASSWORD", ""),
     "database": os.environ.get("DB_NAME", "notegenius"),
     "autocommit": False,
+    "connection_timeout": 10,
+    "ssl_disabled": False,
+    "use_pure": True,
 }
+if _DB_CA:
+    DB_CONFIG.update({
+        "ssl_ca": _DB_CA,
+        "ssl_verify_cert": True,
+        "ssl_verify_identity": True,
+    })
 
 _SCHEMA_READY = False
 
@@ -301,12 +315,23 @@ def login():
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        conn = get_db()
-        cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT * FROM users WHERE email=%s", (email,))
-        user = cur.fetchone()
-        cur.close()
-        conn.close()
+        conn = None
+        cur = None
+        try:
+            conn = get_db()
+            cur = conn.cursor(dictionary=True)
+            cur.execute("SELECT * FROM users WHERE email=%s", (email,))
+            user = cur.fetchone()
+        except Error:
+            app.logger.exception("Database error while processing login")
+            flash("Login is temporarily unavailable because the database connection failed. Please check the database settings and try again.", "error")
+            return render_template("login.html"), 503
+        finally:
+            if cur is not None:
+                cur.close()
+            if conn is not None and conn.is_connected():
+                conn.close()
+
         if user and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
@@ -448,6 +473,15 @@ def download_generated(material_id, kind):
     labels = {"notes": "Smart Notes", "questions": "Practice Questions", "paper": "Practice Exam Paper"}
     buffer = pdf_bytes(f"NoteGenius - {labels[kind]}", row["content"])
     return send_file(buffer, as_attachment=True, download_name=f"{secure_filename(row['subject_name'])}_{kind}.pdf", mimetype="application/pdf")
+
+@app.errorhandler(Error)
+def database_error(e):
+    app.logger.exception("Database operation failed")
+    return (
+        "NoteGenius could not reach its database. Check DB_HOST, DB_PORT, DB_USER, "
+        "DB_PASSWORD, DB_NAME, TiDB network access, and TLS settings in Vercel.",
+        503,
+    )
 
 @app.errorhandler(413)
 def too_large(e):
