@@ -16,7 +16,12 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-UPLOAD_DIR = os.path.join(APP_DIR, "uploads")
+# Vercel functions have a read-only project directory; /tmp is writable.
+UPLOAD_DIR = (
+    os.path.join("/tmp", "notegenius_uploads")
+    if os.environ.get("VERCEL")
+    else os.path.join(APP_DIR, "uploads")
+)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 ALLOWED_EXTENSIONS = {"pdf"}
 
@@ -34,8 +39,51 @@ DB_CONFIG = {
     "autocommit": False,
 }
 
+_SCHEMA_READY = False
+
 def get_db():
-    return mysql.connector.connect(**DB_CONFIG)
+    """Connect to MySQL and create application tables on the first connection.
+
+    On Vercel, configure DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME for
+    an already-created MySQL database. Local startup still creates the DB
+    through init_db() below.
+    """
+    global _SCHEMA_READY
+    conn = mysql.connector.connect(**DB_CONFIG)
+    if not _SCHEMA_READY:
+        cur = conn.cursor()
+        statements = [
+            """CREATE TABLE IF NOT EXISTS users (
+                id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL,
+                email VARCHAR(190) NOT NULL UNIQUE, password_hash VARCHAR(255) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""",
+            """CREATE TABLE IF NOT EXISTS subjects (
+                id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, name VARCHAR(150) NOT NULL,
+                description TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)""",
+            """CREATE TABLE IF NOT EXISTS materials (
+                id INT AUTO_INCREMENT PRIMARY KEY, subject_id INT NOT NULL, title VARCHAR(255) NOT NULL,
+                filename VARCHAR(255) NOT NULL, extracted_text LONGTEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE)""",
+            """CREATE TABLE IF NOT EXISTS generated_items (
+                id INT AUTO_INCREMENT PRIMARY KEY, subject_id INT NOT NULL, material_id INT NULL,
+                item_type ENUM('notes','questions','paper') NOT NULL, unit_no TINYINT NULL, content LONGTEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
+                FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE SET NULL)"""
+        ]
+        try:
+            for statement in statements:
+                cur.execute(statement)
+            conn.commit()
+            _SCHEMA_READY = True
+        except Exception:
+            conn.close()
+            raise
+        finally:
+            cur.close()
+    return conn
 
 def init_db():
     """Create the database and tables if they do not already exist."""
