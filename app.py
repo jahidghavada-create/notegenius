@@ -27,7 +27,9 @@ ALLOWED_EXTENSIONS = {"pdf"}
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "replace-this-secret-before-deployment")
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+# Vercel rejects function request bodies above roughly 4.5 MB before Flask runs.
+MAX_PDF_UPLOAD_BYTES = 3 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_UPLOAD_BYTES
 app.config["UPLOAD_FOLDER"] = UPLOAD_DIR
 
 # TiDB Cloud Starter requires TLS. Use the Linux system CA bundle when available.
@@ -485,7 +487,7 @@ def database_error(e):
 
 @app.errorhandler(413)
 def too_large(e):
-    flash("File is too large. Maximum upload size is 20 MB.", "error")
+    flash("PDF is too large for the online version. Please upload a PDF smaller than 3 MB.", "error")
     return redirect(request.referrer or url_for("dashboard"))
 
 if __name__ == "__main__":
