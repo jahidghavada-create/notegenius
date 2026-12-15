@@ -120,7 +120,7 @@ def call_ollama(prompt, system=None):
         "model": OLLAMA_MODEL,
         "prompt": (("System instructions: " + system + "\n\n") if system else "") + prompt,
         "stream": False,
-        "options": {"temperature": 0.25, "num_ctx": 4096}
+        "options": {"temperature": 0.15, "num_ctx": 4096, "num_predict": 1200}
     }
     try:
         response = requests.post(OLLAMA_URL, json=payload, timeout=(3, 240))
@@ -130,21 +130,87 @@ def call_ollama(prompt, system=None):
     except (requests.RequestException, ValueError):
         return None
 
-def ai_or_fallback(task, source, fallback, extra=""):
-    # Keep prompts bounded so small local models can run on modest computers.
-    context = source[:14000]
-    prompt = f"""Task: {task}
-{extra}
-Use ONLY the source material below. Do not invent facts. If information is missing, say so.
-Write in clear, student-friendly English. Organize with headings and numbered points.
+def split_source_chunks(source, max_chars=4800, overlap=350):
+    """Split the complete extracted PDF text into overlapping, readable sections."""
+    source = clean_text(source)
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", source) if p.strip()]
+    chunks, current = [], ""
+    for paragraph in paragraphs:
+        while len(paragraph) > max_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(paragraph[:max_chars])
+            paragraph = paragraph[max_chars - overlap:]
+        candidate = (current + "\n\n" + paragraph).strip() if current else paragraph
+        if len(candidate) > max_chars and current:
+            chunks.append(current)
+            current = paragraph
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks or [source[:max_chars]]
 
-SOURCE MATERIAL:
-{context}
+
+def consolidate_with_ollama(parts, task):
+    """Merge intermediate outputs in small batches to stay within the model context."""
+    while len(parts) > 1:
+        merged = []
+        for start in range(0, len(parts), 3):
+            batch = parts[start:start + 3]
+            prompt = f"""Combine these source-grounded study material drafts for this task: {task}
+
+Rules:
+- Keep important definitions, steps, formulas, examples and distinctions.
+- Remove repeated points without deleting unique information.
+- Correct grammar, but do not add facts that are not in the drafts.
+- If drafts conflict or information is unclear, explicitly flag it.
+- Use clear headings and student-friendly language.
+
+DRAFTS:
+{chr(10).join(batch)}
 """
-    answer = call_ollama(prompt, "You are NoteGenius, a careful college study assistant. Be accurate, clear and grounded in the provided source.")
-    if answer:
-        return answer, "ollama"
-    return fallback, "lightweight"
+            answer = call_ollama(prompt, "You are a careful academic editor. Never invent textbook facts.")
+            if not answer:
+                return None
+            merged.append(answer)
+        parts = merged
+    return parts[0] if parts else None
+
+
+def ai_or_fallback(task, source, fallback, extra=""):
+    # Process every part of the PDF instead of silently ignoring everything after
+    # the first 14,000 characters. Overlap helps preserve definitions split at boundaries.
+    chunks = split_source_chunks(source)
+    drafts = []
+    system = ("You are NoteGenius, a careful college study assistant. "
+              "Use only the supplied PDF excerpt. Never guess or invent facts. "
+              "If the excerpt lacks the answer, say that the PDF excerpt does not provide it.")
+    for number, chunk in enumerate(chunks, 1):
+        prompt = f"""TASK: {task}
+{extra}
+
+This is PDF section {number} of {len(chunks)}. Work only with this section.
+Produce useful, specific study content. Preserve technical terms and formulas exactly.
+For 5-mark answers, provide a short introduction, explained points, and an example ONLY
+when the PDF gives enough information for one. Do not pad answers with unrelated facts.
+Do not claim this section represents a whole unit unless the PDF labels it as one.
+
+PDF EXCERPT:
+{chunk}
+"""
+        answer = call_ollama(prompt, system)
+        if answer:
+            drafts.append(answer)
+    if not drafts:
+        return fallback, "lightweight"
+    final = consolidate_with_ollama(drafts, task)
+    if not final:
+        # Still AI-generated; retain the section outputs rather than switching to
+        # keyword-based answers and presenting those as AI work.
+        final = "\n\n".join(drafts)
+    return final, "ollama"
 
 def split_units(text):
     buckets = {i: [] for i in range(1, 5)}
@@ -367,12 +433,25 @@ def ask_pdf(material_id):
     if not question:
         flash("Enter a question first.", "error")
         return redirect(url_for("subject_detail", subject_id=material["subject_id"]))
-    prompt = f"""Answer this student's question using ONLY the provided source. If the source does not contain the answer, say that clearly.
+    # Retrieve the most relevant excerpts from the entire PDF instead of using
+    # only its first 14,000 characters.
+    source_chunks = split_source_chunks(material["extracted_text"])
+    question_terms = set(re.findall(r"[a-zA-Z0-9]{3,}", question.lower())) - STOP
+    ranked_chunks = sorted(
+        source_chunks,
+        key=lambda chunk: sum(1 for term in question_terms if term in chunk.lower()),
+        reverse=True
+    )
+    relevant = ranked_chunks[:4]
+    prompt = f"""Answer the student's question using ONLY the PDF excerpts below.
+If the excerpts do not contain enough information, clearly say that the uploaded PDF
+does not provide enough information. Do not use outside knowledge or guess.
+Give a direct answer first, then explain it in simple student-friendly points.
 Student question: {question}
 
-SOURCE:
-{material['extracted_text'][:14000]}"""
-    answer = call_ollama(prompt, "You are a PDF-grounded college tutor. Never invent an answer.")
+PDF EXCERPTS:
+{chr(10).join(relevant)}"""
+    answer = call_ollama(prompt, "You are a PDF-grounded college tutor. Accuracy is more important than completeness. Never invent an answer.")
     if not answer:
         answer = "The local AI model is unavailable. Start Ollama and make sure the configured model is installed. Lightweight mode can generate notes and practice questions, but PDF chat requires the language model."
     save_generated(material["subject_id"], material_id, "chat", f"QUESTION: {question}\n\nANSWER:\n{answer}")
